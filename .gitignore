@@ -1,0 +1,30 @@
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+
+# Local footage, annotations, and generated deliverables
+data/*
+!data/.gitkeep
+outputs/*
+!outputs/.gitkeep
+
+# Model weights and detector artifacts
+*.pt
+*.onnx
+*.safetensors
+*.mp4
+*.mov
+*.avi
+*.mkv
+runs/
+.env
+.env.*
+!.env.example
+.DS_Store
+.idea/
+.vscode/

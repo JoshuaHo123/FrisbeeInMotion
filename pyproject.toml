@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "frisbee-in-motion"
+version = "0.1.0"
+description = "CS566 disc detection and temporal tracking experiment"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = []
+
+[project.optional-dependencies]
+vision = ["numpy", "opencv-python", "ultralytics", "lap>=0.5.12"]
+dev = ["pytest"]
+
+[project.scripts]
+frisbee = "frisbee_in_motion.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
