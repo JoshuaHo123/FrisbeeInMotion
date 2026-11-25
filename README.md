@@ -74,6 +74,57 @@ out. The tool preserves frame count and frame rate, omits audio, and saves a JSO
 sidecar with crop offsets. Existing outputs are not overwritten. This is a manual
 region of interest; review boundaries before evaluation or adapting to new footage.
 
+## Annotate a clip
+
+Run this from the repo in a desktop terminal with the project environment activated.
+Use the unmasked clip so labels match its original pixel coordinates.
+
+```sh
+frisbee annotate --source data/clips/game_to_3_55_80.mp4
+```
+
+- **Disc mode:** Click the disc center, or press `N` if the disc is not visible.
+  Press `X` to clear the label and leave the frame unlabeled. `A`/`D` move
+  between samples at 10 FPS by default. Use `--sample-fps` to choose a different rate for a new output.
+- **Field mode:** Press `M` to switch modes. `A`/`D` step through individual
+  video frames for precise keyframe selection. Keys `1`–`4` select the four
+  outer corners. Keys `5`–`8` select the intersections of the goal lines and
+  sidelines in the same order. Assign physical field ends and sidelines to A/B
+  once per recording and keep those assignments as the camera moves or cuts.
+  Click to place the selected landmark and press `X` to clear it. Leave off-screen
+  landmarks blank. Mark at least four visible, well-spaced points on each frame
+  you intend to use to fit a homography.
+- **Both modes:** `S`/`W` jump roughly one second. Right-click to zoom in around
+  the cursor or return to the full frame. `Q` quits.
+
+The tool saves labels and your current frame and mode to
+`data/annotations/game_to_3_55_80.json`. Run the same command to resume. Use
+`--output` to specify a different JSON path. The two label sets are keyed by
+zero-based clip frame. An explicitly hidden disc has `visible: false` and a
+null center. The source metadata includes the original recording path and
+starting frame when those are available in the clip's metadata sidecar. Keep
+that sidecar with the clip when sharing it with teammates.
+
+## Generate a top-down field preview
+
+Mark at least four well-spaced field landmarks on one frame, then run
+`preview-field` on that frame. This example uses clip frame 378. The near
+goal-line/sideline intersections are visible at this frame and can be used
+with the two far corners. Keep side A and side B consistent at both ends.
+
+```sh
+frisbee preview-field \
+  --source data/clips/game_to_3_55_80.mp4 \
+  --annotations data/annotations/game_to_3_55_80.json \
+  --frame 378 \
+  --output outputs/field_378.png
+```
+
+The command fits an image-to-field homography and writes one PNG. It assumes
+a 110 × 40 field with 20-unit end zones. Pass `--length`, `--width`, and
+`--end-zone` in the same units if you know the field dimensions. The transform
+maps the ground plane. Players and an airborne disc can appear stretched.
+
 ## Development
 
 ```sh

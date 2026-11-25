@@ -1,4 +1,6 @@
 """Manual field masks interpolated over time; no camera calibration assumed."""
+# so if you mark some corners but miss others, it guess where the other corners are, masks the field and make anything
+# outside the field black
 
 import json
 from pathlib import Path
