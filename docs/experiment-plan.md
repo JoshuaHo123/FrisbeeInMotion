@@ -25,8 +25,13 @@ while ByteTrack returned confirmed tracks on 7. These are candidate counts, not
 accuracy measurements, and the tracker was initialized at frame 225 for this
 diagnostic. Sparse detections and overlap-based association are likely obstacles.
 
-No ground-truth annotations or quantitative accuracy results exist yet. Do not
-claim that tracking improves localization based on these observations.
+The development clip now has 223 reviewed samples. With the highest-confidence
+YOLO box per frame, 64 of 139 visible-disc frames were localized within 1% of
+the original image diagonal (46.0%). Coverage was 71 of 139 (51.1%).
+The median center error on detected visible frames was 0.19% of the image
+diagonal. There were predictions on 13 of 84 frames marked not visible.
+These results describe the development clip. Held-out evaluation and a
+comparison with temporal tracking remain open.
 
 ## Planned minimum experiment
 

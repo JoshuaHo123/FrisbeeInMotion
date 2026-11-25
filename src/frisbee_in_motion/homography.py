@@ -33,25 +33,49 @@ def field_homography(points, length, width, end_zone):
     transform, _ = cv2.findHomography(pixels, targets)
     if transform is None or not np.isfinite(transform).all():
         raise ValueError('Could not fit a homography. Check that the landmarks span the field.')
+    validate_field_projection(transform, targets)
+    return transform
 
-    outer = np.array([[0, 0], [width, 0], [width, length], [0, length]], dtype=np.float64)
+
+def validate_field_projection(transform, field_points):
     try:
         inverse = np.linalg.inv(transform)
     except np.linalg.LinAlgError as exc:
         raise ValueError('The landmarks do not determine a usable homography') from exc
-    depths = outer @ inverse[2, :2] + inverse[2, 2]
+    depths = field_points @ inverse[2, :2] + inverse[2, 2]
     if not (np.all(depths > 0) or np.all(depths < 0)):
-        raise ValueError('The field projection crosses itself or the horizon. Check the A/B labels.')
-    return transform
+        raise ValueError('The labeled field area crosses itself or the horizon. Check the A/B labels.')
+
+
+def warp_field(image, transform, size, scale, reference):
+    """Render the field plane and hide areas on the far side of the projection horizon."""
+    field_to_image = np.linalg.inv(transform)
+    depth_x, depth_y, offset = field_to_image[2]
+    reference_depth = np.dot(reference, field_to_image[2, :2]) + offset
+    to_pixels = np.diag([scale, scale, 1])
+    preview = cv2.warpPerspective(image, to_pixels @ transform, size)
+    x, y = (size[0] - 1) / scale, (size[1] - 1) / scale
+    corner_depths = np.array([offset, offset + x * depth_x, offset + y * depth_y,
+                              offset + x * depth_x + y * depth_y])
+    if np.any(corner_depths * reference_depth <= 0):
+        rows, cols = np.ogrid[:size[1], :size[0]]
+        depth = (cols * depth_x + rows * depth_y) / scale + offset
+        preview[depth * reference_depth <= 0] = 0
+    return preview
+
+
+def load_field_annotations(annotations):
+    labels = json.loads(Path(annotations).read_text())
+    if not isinstance(labels, dict) or labels.get('version') != 1 or not isinstance(labels.get('field'), dict):
+        raise ValueError('Expected version 1 annotation JSON')
+    return labels
 
 
 def preview_field(source, annotations, frame, output, length, width, end_zone):
     source, annotations, output = Path(source), Path(annotations), Path(output)
     if output.suffix.lower() != '.png':
         raise ValueError('Preview output must be a PNG')
-    labels = json.loads(annotations.read_text())
-    if not isinstance(labels, dict) or labels.get('version') != 1 or not isinstance(labels.get('field'), dict):
-        raise ValueError('Expected version 1 annotation JSON')
+    labels = load_field_annotations(annotations)
     capture = cv2.VideoCapture(str(source))
     try:
         if not capture.isOpened():
@@ -73,8 +97,9 @@ def preview_field(source, annotations, frame, output, length, width, end_zone):
 
     scale = 1000 / max(length, width)
     width_px, height_px = round(width * scale) + 1, round(length * scale) + 1
-    to_pixels = np.diag([scale, scale, 1])
-    preview = cv2.warpPerspective(image, to_pixels @ transform, (width_px, height_px))
+    first = np.array([[next(iter(points.values()))]], dtype=np.float64)
+    reference = cv2.perspectiveTransform(first, transform)[0, 0]
+    preview = warp_field(image, transform, (width_px, height_px), scale, reference)
     ok, png = cv2.imencode('.png', preview)
     if not ok:
         raise RuntimeError('Could not encode the field preview')

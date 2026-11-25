@@ -125,15 +125,52 @@ a 110 × 40 field with 20-unit end zones. Pass `--length`, `--width`, and
 `--end-zone` in the same units if you know the field dimensions. The transform
 maps the ground plane. Players and an airborne disc can appear stretched.
 
+### Preview a moving camera shot
+
+Pass one or more labeled anchor frames and any known cuts. The command matches
+features near the field lines to an anchor from the same shot. On frames with
+weak matches, it keeps the original footage visible and marks the top-down
+panel as unavailable. Frame indices are zero-based and the end is inclusive.
+
+```sh
+frisbee preview-field-video \
+  --source data/clips/game_to_3_55_80.mp4 \
+  --annotations outputs/game_to_3_video_anchors.json \
+  --start 118 --end 748 --scene-cut 118 \
+  --anchor 230 --anchor 378 --anchor 515 --anchor 605 --anchor 685 --anchor 718 --anchor 745 \
+  --output outputs/game_to_3_top_down_shot.mp4
+```
+
+The example uses a local calibration file. Use your own annotation JSON and
+anchor indices for a new recording. An anchor can use the visible end of the
+field. Add anchors where alignment becomes unreliable or the view changes.
+
+## Evaluate the disc baseline
+
+```sh
+frisbee evaluate-disc \
+  --source data/clips/game_to_3_55_80_field.mp4 \
+  --annotations data/annotations/game_to_3_55_80.json \
+  --output outputs/game_to_3_disc_baseline.json
+```
+
+This command runs the pretrained YOLO11s configuration above on explicitly
+labeled frames. Keep the mask's JSON sidecar next to the masked clip. It tells
+the scorer how to convert detections back to original-frame pixels.
+The scorer uses the highest-confidence box on each frame and counts it as a
+successful localization if its center is within 1% of the original image
+diagonal. The report includes coverage, median center error among detections,
+and every candidate box. 'Not visible' frames are reported separately.
+
 ## Development
 
 ```sh
 pytest -q
 ```
 
-Tests cover field-mask interpolation, camera-cut boundaries, crop coordinates,
-and video export. After changing dependencies, run `uv lock` and then the setup
-sync command again.
+Tests cover field masking, annotation coordinates and resume, homography,
+and disc scoring. After changing dependencies, run `uv lock` and then the
+setup sync command again.
 
 ```text
 src/frisbee_in_motion/   Optional field-preparation utility

@@ -18,13 +18,27 @@ def main() -> None:
     annotation.add_argument("--output", help="JSON path (default: data/annotations/<clip>.json)")
     annotation.add_argument("--sample-fps", type=float, default=10, help="Disc labeling rate (default: 10)")
     preview = commands.add_parser("preview-field", help="Generate a top-down PNG from one annotated keyframe")
-    preview.add_argument("--source", required=True, help="Unmasked clip used for labeling")
-    preview.add_argument("--annotations", required=True, help="JSON from frisbee annotate")
+    video = commands.add_parser("preview-field-video", help="Render a top-down video within calibrated shots")
+    for command in (preview, video):
+        command.add_argument("--source", required=True, help="Unmasked clip used for labeling")
+        command.add_argument("--annotations", required=True, help="JSON with field landmarks")
+        command.add_argument("--length", type=float, default=110, help="Full field length (default: 110)")
+        command.add_argument("--width", type=float, default=40, help="Field width (default: 40)")
+        command.add_argument("--end-zone", type=float, default=20, help="Length of each end zone (default: 20)")
     preview.add_argument("--frame", type=int, required=True, help="Zero-based clip frame")
     preview.add_argument("--output", required=True, help="New PNG file")
-    preview.add_argument("--length", type=float, default=110, help="Full field length (default: 110)")
-    preview.add_argument("--width", type=float, default=40, help="Field width (default: 40)")
-    preview.add_argument("--end-zone", type=float, default=20, help="Length of each end zone (default: 20)")
+    video.add_argument("--output", required=True, help="New side-by-side MP4 file")
+    video.add_argument("--start", type=int, required=True, help="First zero-based clip frame")
+    video.add_argument("--end", type=int, required=True, help="Last zero-based clip frame, inclusive")
+    video.add_argument("--anchor", type=int, action="append", required=True, help="Labeled keyframe (repeatable)")
+    video.add_argument("--scene-cut", type=int, action="append", default=[],
+                       help="First frame of a new shot (repeatable)")
+    baseline = commands.add_parser("evaluate-disc", help="Score the pretrained YOLO disc baseline")
+    baseline.add_argument("--source", required=True, help="Clip to run inference on, with sidecar if masked")
+    baseline.add_argument("--annotations", required=True, help="Disc labels from frisbee annotate")
+    baseline.add_argument("--output", required=True, help="New JSON with metrics and per-frame predictions")
+    baseline.add_argument("--weights", default="yolo11s.pt", help="Local weights (default: yolo11s.pt)")
+    baseline.add_argument("--device", default="cpu", help="Inference device (default: cpu)")
     args = parser.parse_args()
     if args.command == "mask-field":
         from .field import mask_field
@@ -46,6 +60,21 @@ def main() -> None:
         try:
             preview_field(args.source, args.annotations, args.frame, args.output,
                           args.length, args.width, args.end_zone)
+        except (ValueError, OSError, RuntimeError) as exc:
+            parser.exit(1, f"Error: {exc}\n")
+    elif args.command == "preview-field-video":
+        from .field_video import preview_field_video
+
+        try:
+            preview_field_video(args.source, args.annotations, args.output, args.start, args.end,
+                                args.anchor, args.scene_cut, args.length, args.width, args.end_zone)
+        except (ValueError, OSError, RuntimeError) as exc:
+            parser.exit(1, f"Error: {exc}\n")
+    elif args.command == "evaluate-disc":
+        from .disc_baseline import evaluate_disc
+
+        try:
+            evaluate_disc(args.source, args.annotations, args.output, args.weights, args.device)
         except (ValueError, OSError, RuntimeError) as exc:
             parser.exit(1, f"Error: {exc}\n")
     else:
