@@ -94,13 +94,54 @@ def read_frame(capture, index):
     return frame
 
 
-def panel(frame, transform, index, anchor_index, reference, length, width):
+def load_field_anchors(capture, metadata, annotations, anchors, scene_cuts, length, width, end_zone):
+    labels = load_field_annotations(annotations)
+    if labels.get('source') != metadata:
+        raise ValueError('Annotations do not match the source clip')
+    count = metadata['frame_count']
+    cuts = sorted(set(scene_cuts))
+    if any(not 0 < cut < count for cut in cuts):
+        raise ValueError(f'Use scene cut indices within 1–{count - 1}')
+
+    shots = {}
+    for index in sorted(set(anchors)):
+        if not 0 <= index < count:
+            raise ValueError(f'Anchor frame {index} is outside the clip')
+        try:
+            anchor = FieldAnchor(read_frame(capture, index), labels['field'].get(str(index), {}),
+                                 length, width, end_zone)
+        except ValueError as exc:
+            raise ValueError(f'Anchor frame {index}: {exc}') from exc
+        shots.setdefault(bisect_right(cuts, index), []).append((index, anchor))
+    return shots, cuts
+
+
+def frame_projection(shots, cuts, index, frame):
+    candidates = shots.get(bisect_right(cuts, index), [])
+    if not candidates:
+        return None, None, None
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    for anchor_index, anchor in sorted(candidates, key=lambda item: abs(index - item[0])):
+        transform = anchor.transform if index == anchor_index else anchor.estimate(gray)
+        if transform is not None:
+            return transform, anchor_index, anchor.support[0]
+    return None, anchor_index, None
+
+
+def field_panel_geometry(length, width):
+    scale = min(298 / width, 715 / length)
+    size = round(width * scale) + 1, round(length * scale) + 1
+    return (980 + (298 - size[0]) // 2, 40), scale, size
+
+
+def panel(frame, transform, index, anchor_index, reference, length, width, camera_view=None):
     canvas = np.full((768, 1280, 3), 24, dtype=np.uint8)
     original_height, original_width = frame.shape[:2]
     scale = min(940 / original_width, 680 / original_height)
     size = max(1, round(original_width * scale)), max(1, round(original_height * scale))
     x, y = 20 + (940 - size[0]) // 2, 48 + (680 - size[1]) // 2
-    canvas[y:y + size[1], x:x + size[0]] = cv2.resize(frame, size, interpolation=cv2.INTER_AREA)
+    camera_view = frame if camera_view is None else camera_view
+    canvas[y:y + size[1], x:x + size[0]] = cv2.resize(camera_view, size, interpolation=cv2.INTER_AREA)
 
     text_style = cv2.FONT_HERSHEY_SIMPLEX, 0.65, (240, 240, 240), 1, cv2.LINE_AA
     cv2.putText(canvas, f'Drone footage  |  Clip frame {index}', (20, 28), *text_style)
@@ -110,11 +151,9 @@ def panel(frame, transform, index, anchor_index, reference, length, width):
         return canvas
 
     cv2.putText(canvas, f'Top-down field  |  Anchor {anchor_index}', (980, 28), *text_style)
-    scale = min(298 / width, 715 / length)
-    width_px, length_px = round(width * scale) + 1, round(length * scale) + 1
+    (left, top), scale, (width_px, length_px) = field_panel_geometry(length, width)
     overhead = warp_field(frame, transform, (width_px, length_px), scale, reference)
-    left = 980 + (298 - width_px) // 2
-    canvas[40:40 + length_px, left:left + width_px] = overhead
+    canvas[top:top + length_px, left:left + width_px] = overhead
     return canvas
 
 
@@ -124,31 +163,16 @@ def preview_field_video(source, annotations, output, start, end, anchors, scene_
         raise ValueError('Video output must be an MP4')
     if output.exists():
         raise FileExistsError(f'Output already exists: {output}')
-    labels = load_field_annotations(annotations)
     capture = cv2.VideoCapture(str(source))
     try:
         if not capture.isOpened():
             raise ValueError(f'Cannot open video: {source}')
         metadata = source_metadata(source, capture)
-        if labels.get('source') != metadata:
-            raise ValueError('Annotations do not match the source clip')
         count = metadata['frame_count']
         if not 0 <= start <= end < count:
             raise ValueError(f'Use a frame range within 0–{count - 1}')
-        cuts = sorted(set(scene_cuts))
-        if any(not 0 < cut < count for cut in cuts):
-            raise ValueError(f'Use scene cut indices within 1–{count - 1}')
-
-        shots = {}
-        for index in sorted(set(anchors)):
-            if not 0 <= index < count:
-                raise ValueError(f'Anchor frame {index} is outside the clip')
-            points = labels['field'].get(str(index), {})
-            try:
-                anchor = FieldAnchor(read_frame(capture, index), points, length, width, end_zone)
-            except ValueError as exc:
-                raise ValueError(f'Anchor frame {index}: {exc}') from exc
-            shots.setdefault(bisect_right(cuts, index), []).append((index, anchor))
+        shots, cuts = load_field_anchors(capture, metadata, annotations, anchors, scene_cuts,
+                                         length, width, end_zone)
 
         output.parent.mkdir(parents=True, exist_ok=True)
         with TemporaryDirectory(dir=output.parent) as directory:
@@ -164,21 +188,12 @@ def preview_field_video(source, annotations, output, start, end, anchors, scene_
                     ok, frame = capture.read()
                     if not ok:
                         raise RuntimeError(f'Cannot read frame {index}')
-                    candidates = shots.get(bisect_right(cuts, index), [])
-                    transform = None
-                    anchor_index = None
-                    if candidates:
-                        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-                        for anchor_index, anchor in sorted(candidates, key=lambda item: abs(index - item[0])):
-                            transform = anchor.transform if index == anchor_index else anchor.estimate(gray)
-                            if transform is not None:
-                                break
+                    transform, anchor_index, reference = frame_projection(shots, cuts, index, frame)
                     if transform is None:
                         if unreliable and index == unreliable[-1][1] + 1:
                             unreliable[-1][1] = index
                         else:
                             unreliable.append([index, index])
-                    reference = None if transform is None else anchor.support[0]
                     writer.write(panel(frame, transform, index, anchor_index, reference, length, width))
             finally:
                 writer.release()

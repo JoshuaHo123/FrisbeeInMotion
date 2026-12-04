@@ -64,6 +64,30 @@ def warp_field(image, transform, size, scale, reference):
     return preview
 
 
+def box_feet(box):
+    left, _, right, bottom = box
+    return [(left + right) / 2, bottom]
+
+
+def project_ground_points(points, transform, reference):
+    """Map visible pixels to the ground plane, leaving horizon crossings unavailable."""
+    if transform is None:
+        return [None] * len(points)
+    field_to_image = np.linalg.inv(transform)
+    reference_depth = float(field_to_image[2] @ [*reference, 1.0])
+    projected = []
+    for x, y in points:
+        homogeneous = transform @ [x, y, 1.0]
+        depth = homogeneous[2]
+        point = None
+        if depth * reference_depth > 1e-9:
+            result = homogeneous[:2] / depth
+            if np.isfinite(result).all():
+                point = result
+        projected.append(point)
+    return projected
+
+
 def load_field_annotations(annotations):
     labels = json.loads(Path(annotations).read_text())
     if not isinstance(labels, dict) or labels.get('version') != 1 or not isinstance(labels.get('field'), dict):
