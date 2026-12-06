@@ -217,7 +217,7 @@ the same players remain on the field.
 
 ```sh
 frisbee project-player-movement \
-  --tracks outputs/game_to_3_14_player_tracking.json \
+  --tracks outputs/game_to_3_field_motion_player_tracking.json \
   --annotations outputs/game_to_3_video_anchors.json \
   --anchor 230 --anchor 378 --anchor 515 --anchor 605 --anchor 685 --anchor 718 --anchor 745 \
   --scene-cut 118 \
@@ -249,6 +249,20 @@ frisbee stabilize-players \
   --scene-cut 118 --roster-size 14 \
   --output outputs/game_to_3_field_motion_player_tracking.mp4
 ```
+
+### Generate team movement heatmaps
+
+```sh
+frisbee team-heatmap \
+  --movement outputs/game_to_3_player_movement.json \
+  --teams configs/game_to_3_teams.json \
+  --output outputs/game_to_3_team_heatmaps.png
+```
+
+Each on-field position contributes one frame of player-time to its team's
+field cell. The two panels share a color scale and each team's cells add up
+to 100% of its tracked player-time. This is occupancy during the selected
+shot. It depends on the estimated field geometry and roster IDs.
 
 ## Development
 

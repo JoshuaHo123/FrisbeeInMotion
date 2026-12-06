@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "source": "data/clips/game_to_3_55_80.mp4",
+  "player_tracks": "outputs/game_to_3_field_motion_player_tracking.json",
+  "anchor_frame": 118,
+  "teams": [
+    {
+      "id": "near",
+      "label": "Near-end team",
+      "roster_ids": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+      ]
+    },
+    {
+      "id": "far",
+      "label": "Far-end team",
+      "roster_ids": [
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14
+      ]
+    }
+  ]
+}

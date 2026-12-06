@@ -62,6 +62,10 @@ def main() -> None:
     roster.add_argument("--length", type=float, default=110, help="Full field length (default: 110)")
     roster.add_argument("--width", type=float, default=40, help="Field width (default: 40)")
     roster.add_argument("--end-zone", type=float, default=20, help="Length of each end zone (default: 20)")
+    heatmap = commands.add_parser("team-heatmap", help="Plot both teams' on-field occupancy")
+    heatmap.add_argument("--movement", required=True, help="JSON from project-player-movement")
+    heatmap.add_argument("--teams", required=True, help="JSON mapping roster IDs to teams")
+    heatmap.add_argument("--output", required=True, help="New team heatmap PNG")
     args = parser.parse_args()
     if args.command == "mask-field":
         from .field import mask_field
@@ -122,6 +126,13 @@ def main() -> None:
         try:
             project_player_movement(args.tracks, args.annotations, args.output, args.anchor,
                                     args.scene_cut, args.length, args.width, args.end_zone)
+        except (ValueError, OSError, RuntimeError) as exc:
+            parser.exit(1, f"Error: {exc}\n")
+    elif args.command == "team-heatmap":
+        from .player_heatmap import plot_team_heatmap
+
+        try:
+            plot_team_heatmap(args.movement, args.teams, args.output)
         except (ValueError, OSError, RuntimeError) as exc:
             parser.exit(1, f"Error: {exc}\n")
     else:
