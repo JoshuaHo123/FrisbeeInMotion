@@ -24,8 +24,12 @@ class TemporalDiscDataset(Dataset):
         split,
         sequence_length=3,
         input_size=None,
+        crop_size=None,
         heatmap_scale=4,
         sigma=2.0,
+        augment=False,
+        cache_frames=False,
+        positive_crop_prob=0.8,
     ):
         self.manifest_path = Path(manifest_path).resolve()
         if split not in VALID_SPLITS:
@@ -47,13 +51,25 @@ class TemporalDiscDataset(Dataset):
             or any(type(value) is not int or value < 1 for value in input_size)
         ):
             raise ValueError('input_size must be None or a positive (width, height) pair')
+        if crop_size is not None and (
+            not isinstance(crop_size, (tuple, list))
+            or len(crop_size) != 2
+            or any(type(value) is not int or value < 1 for value in crop_size)
+        ):
+            raise ValueError('crop_size must be None or a positive (width, height) pair')
+        if not 0.0 <= positive_crop_prob <= 1.0:
+            raise ValueError('positive_crop_prob must be in [0.0, 1.0]')
 
         self.split = split
         self.sequence_length = sequence_length
         self.radius = sequence_length // 2
         self.heatmap_scale = heatmap_scale
         self.sigma = float(sigma)
+        self.augment = bool(augment)
+        self.cache_frames = bool(cache_frames)
+        self.positive_crop_prob = float(positive_crop_prob)
         self._captures = {}
+        self._frame_cache = {}
         self._segments = []
         self._samples = []
 
@@ -86,8 +102,17 @@ class TemporalDiscDataset(Dataset):
         self.input_width, self.input_height = (
             tuple(input_size) if input_size is not None else next(iter(source_sizes))
         )
-        self.heatmap_width = math.ceil(self.input_width / heatmap_scale)
-        self.heatmap_height = math.ceil(self.input_height / heatmap_scale)
+        if crop_size is not None:
+            crop_w, crop_h = tuple(crop_size)
+            if crop_w > self.input_width or crop_h > self.input_height:
+                raise ValueError('crop_size cannot exceed input_size')
+            self.crop_size = (crop_w, crop_h)
+            target_w, target_h = crop_w, crop_h
+        else:
+            self.crop_size = None
+            target_w, target_h = self.input_width, self.input_height
+        self.heatmap_width = math.ceil(target_w / heatmap_scale)
+        self.heatmap_height = math.ceil(target_h / heatmap_scale)
 
         for segment in self._segments:
             self._add_segment_samples(segment)
@@ -218,21 +243,84 @@ class TemporalDiscDataset(Dataset):
 
     def __getitem__(self, index):
         segment, target_frame, label = self._samples[index]
-        frame_indices = range(target_frame - self.radius, target_frame + self.radius + 1)
+        frame_indices = list(range(target_frame - self.radius, target_frame + self.radius + 1))
+        flip_horizontal = self.augment and bool(np.random.randint(0, 2))
+        reverse_temporal = self.augment and self.sequence_length > 1 and bool(np.random.randint(0, 2))
+        if reverse_temporal:
+            frame_indices.reverse()
+
         frames = np.stack([self._read_frame(segment, frame) for frame in frame_indices])
+        if self.crop_size is not None:
+            frames, effective_label = self._crop_sample(frames, segment, label)
+            effective_width, effective_height = self.crop_size
+        else:
+            effective_label = label
+            effective_width, effective_height = segment['width'], segment['height']
+
+        if flip_horizontal:
+            frames = frames[:, :, ::-1, :]
+            if effective_label['state'] == 'visible':
+                cx, cy = effective_label['center']
+                effective_label = {
+                    'state': 'visible',
+                    'center': [effective_width - 1 - cx, cy],
+                }
         frames = frames.transpose(0, 3, 1, 2).astype(np.float32) / 255.0
-        heatmap = self._make_heatmap(segment, label)
+        if self.augment:
+            alpha = float(np.random.uniform(0.85, 1.15))
+            beta = float(np.random.uniform(-0.06, 0.06))
+            frames = np.clip(frames * alpha + beta, 0.0, 1.0)
+
+        heatmap = self._make_heatmap(effective_width, effective_height, effective_label)
         return {
             'frames': torch.from_numpy(np.ascontiguousarray(frames)),
             'heatmap': torch.from_numpy(heatmap[None, ...]),
-            'state': label['state'],
+            'state': effective_label['state'],
             'source': segment['source_path'].name,
             'segment_id': segment['id'],
             'frame_index': target_frame,
         }
 
+    def _crop_sample(self, frames, segment, label):
+        crop_w, crop_h = self.crop_size
+        max_x0 = self.input_width - crop_w
+        max_y0 = self.input_height - crop_h
+
+        if label['state'] == 'visible':
+            cx_in = label['center'][0] * (self.input_width / segment['width'])
+            cy_in = label['center'][1] * (self.input_height / segment['height'])
+            use_positive = (not self.augment) or (np.random.random() < self.positive_crop_prob)
+        else:
+            cx_in, cy_in = None, None
+            use_positive = False
+
+        if use_positive:
+            margin_x = min(16, max(0, crop_w // 4))
+            margin_y = min(16, max(0, crop_h // 4))
+            low_x = max(0, min(max_x0, int(math.floor(cx_in)) + margin_x - crop_w + 1))
+            high_x = min(max_x0, max(0, int(math.floor(cx_in)) - margin_x))
+            low_y = max(0, min(max_y0, int(math.floor(cy_in)) + margin_y - crop_h + 1))
+            high_y = min(max_y0, max(0, int(math.floor(cy_in)) - margin_y))
+            if low_x > high_x:
+                low_x, high_x = max(0, min(max_x0, int(cx_in) - crop_w // 2)), max(0, min(max_x0, int(cx_in) - crop_w // 2))
+            if low_y > high_y:
+                low_y, high_y = max(0, min(max_y0, int(cy_in) - crop_h // 2)), max(0, min(max_y0, int(cy_in) - crop_h // 2))
+            x0 = int(np.random.randint(low_x, high_x + 1))
+            y0 = int(np.random.randint(low_y, high_y + 1))
+        else:
+            x0 = int(np.random.randint(0, max_x0 + 1))
+            y0 = int(np.random.randint(0, max_y0 + 1))
+
+        cropped = frames[:, y0:y0 + crop_h, x0:x0 + crop_w, :]
+        if cx_in is not None and 0 <= cx_in - x0 < crop_w and 0 <= cy_in - y0 < crop_h:
+            return cropped, {'state': 'visible', 'center': [cx_in - x0, cy_in - y0]}
+        return cropped, {'state': 'absent', 'center': None}
+
     def _read_frame(self, segment, frame_index):
         source_path = segment['source_path']
+        cache_key = (source_path, frame_index)
+        if self.cache_frames and cache_key in self._frame_cache:
+            return self._frame_cache[cache_key]
         capture = self._captures.get(source_path)
         if capture is None:
             capture = cv2.VideoCapture(str(source_path))
@@ -253,15 +341,21 @@ class TemporalDiscDataset(Dataset):
         image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
         if (image.shape[1], image.shape[0]) != (self.input_width, self.input_height):
             image = cv2.resize(image, (self.input_width, self.input_height), interpolation=cv2.INTER_AREA)
+        if self.cache_frames:
+            self._frame_cache[cache_key] = image
         return image
 
-    def _make_heatmap(self, segment, label):
+    def _make_heatmap(self, source_width, source_height, label):
         heatmap = np.zeros((self.heatmap_height, self.heatmap_width), dtype=np.float32)
         if label['state'] == 'absent':
             return heatmap
         center_x, center_y = label['center']
-        center_x *= self.input_width / segment['width'] / self.heatmap_scale
-        center_y *= self.input_height / segment['height'] / self.heatmap_scale
+        if self.crop_size is None:
+            center_x *= self.input_width / source_width / self.heatmap_scale
+            center_y *= self.input_height / source_height / self.heatmap_scale
+        else:
+            center_x /= self.heatmap_scale
+            center_y /= self.heatmap_scale
         x = np.arange(self.heatmap_width, dtype=np.float32)
         y = np.arange(self.heatmap_height, dtype=np.float32)
         distance_squared = (x[None, :] - center_x) ** 2 + (y[:, None] - center_y) ** 2
@@ -271,8 +365,10 @@ class TemporalDiscDataset(Dataset):
         for capture in self._captures.values():
             capture.release()
         self._captures.clear()
+        self._frame_cache.clear()
 
     def __getstate__(self):
         state = self.__dict__.copy()
         state['_captures'] = {}
+        state['_frame_cache'] = {}
         return state
