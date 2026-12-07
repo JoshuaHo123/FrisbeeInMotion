@@ -17,6 +17,13 @@ def main() -> None:
     annotation.add_argument("--source", required=True, help="Unmasked clip to annotate")
     annotation.add_argument("--output", help="JSON path (default: data/annotations/<clip>.json)")
     annotation.add_argument("--sample-fps", type=float, default=10, help="Disc labeling rate (default: 10)")
+    temporal = commands.add_parser(
+        "annotate-temporal", help="Label every frame in a temporal training passage"
+    )
+    temporal.add_argument("--source", required=True, help="Unmasked clip to annotate")
+    temporal.add_argument("--start-frame", type=int, required=True, help="First zero-based frame")
+    temporal.add_argument("--end-frame", type=int, required=True, help="Last zero-based frame, inclusive")
+    temporal.add_argument("--output", help="JSON path (default: data/temporal_annotations/<clip>_<start>_<end>.json)")
     preview = commands.add_parser("preview-field", help="Generate a top-down PNG from one annotated keyframe")
     video = commands.add_parser("preview-field-video", help="Render a top-down video within calibrated shots")
     for command in (preview, video):
@@ -33,12 +40,18 @@ def main() -> None:
     video.add_argument("--anchor", type=int, action="append", required=True, help="Labeled keyframe (repeatable)")
     video.add_argument("--scene-cut", type=int, action="append", default=[],
                        help="First frame of a new shot (repeatable)")
+    prediction = commands.add_parser("predict-disc", help="Save per-frame YOLO disc predictions")
+    prediction.add_argument("--source", required=True, help="Clip to run inference on")
+    prediction.add_argument("--output", required=True, help="New JSON prediction file")
+    prediction.add_argument("--weights", default="yolo11s.pt", help="Local weights (default: yolo11s.pt)")
+    prediction.add_argument("--device", default="cpu", help="Inference device (default: cpu)")
     baseline = commands.add_parser("evaluate-disc", help="Score the pretrained YOLO disc baseline")
     baseline.add_argument("--source", required=True, help="Clip to run inference on, with sidecar if masked")
     baseline.add_argument("--annotations", required=True, help="Disc labels from frisbee annotate")
     baseline.add_argument("--output", required=True, help="New JSON with metrics and per-frame predictions")
     baseline.add_argument("--weights", default="yolo11s.pt", help="Local weights (default: yolo11s.pt)")
     baseline.add_argument("--device", default="cpu", help="Inference device (default: cpu)")
+    baseline.add_argument("--predictions", help="Reuse a JSON file from predict-disc instead of rerunning inference")
     args = parser.parse_args()
     if args.command == "mask-field":
         from .field import mask_field
@@ -52,6 +65,13 @@ def main() -> None:
 
         try:
             annotate(args.source, args.output, args.sample_fps)
+        except (ValueError, OSError, RuntimeError) as exc:
+            parser.exit(1, f"Error: {exc}\n")
+    elif args.command == "annotate-temporal":
+        from .temporal_annotation import annotate_temporal
+
+        try:
+            annotate_temporal(args.source, args.output, args.start_frame, args.end_frame)
         except (ValueError, OSError, RuntimeError) as exc:
             parser.exit(1, f"Error: {exc}\n")
     elif args.command == "preview-field":
@@ -70,11 +90,21 @@ def main() -> None:
                                 args.anchor, args.scene_cut, args.length, args.width, args.end_zone)
         except (ValueError, OSError, RuntimeError) as exc:
             parser.exit(1, f"Error: {exc}\n")
+    elif args.command == "predict-disc":
+        from .disc_baseline import save_disc_predictions
+
+        try:
+            save_disc_predictions(args.source, args.output, args.weights, args.device)
+        except (ValueError, OSError, RuntimeError) as exc:
+            parser.exit(1, f"Error: {exc}\n")
     elif args.command == "evaluate-disc":
         from .disc_baseline import evaluate_disc
 
         try:
-            evaluate_disc(args.source, args.annotations, args.output, args.weights, args.device)
+            evaluate_disc(
+                args.source, args.annotations, args.output, args.weights, args.device,
+                args.predictions,
+            )
         except (ValueError, OSError, RuntimeError) as exc:
             parser.exit(1, f"Error: {exc}\n")
     else:
