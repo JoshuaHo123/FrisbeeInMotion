@@ -12,6 +12,7 @@ dependencies = []
 
 [project.optional-dependencies]
 vision = ["numpy", "opencv-python", "ultralytics", "lap>=0.5.12"]
+training = ["torch"]
 dev = ["pytest"]
 
 [project.scripts]

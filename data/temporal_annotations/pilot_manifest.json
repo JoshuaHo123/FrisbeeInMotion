@@ -1,0 +1,67 @@
+{
+  "schema": "frisbee-temporal-pilot",
+  "version": 1,
+  "source_group": "Game to 3",
+  "split_policy": "source_clip",
+  "coordinate_space": "original_frame_pixels",
+  "frame_indexing": "zero-based, inclusive",
+  "note": "P1, P2, and P3 appear to be from the same game/session. P3 is held out by clip only; do not use it for model training or tuning.",
+  "segments": [
+    {
+      "id": "p1_train_0_128",
+      "source": "data/Game to 3_P1.mp4",
+      "split": "train",
+      "start_frame": 0,
+      "end_frame": 128,
+      "labels": "data/temporal_annotations/Game to 3_P1_0_128.json"
+    },
+    {
+      "id": "p1_train_176_242",
+      "source": "data/Game to 3_P1.mp4",
+      "split": "train",
+      "start_frame": 176,
+      "end_frame": 242,
+      "labels": "data/temporal_annotations/Game to 3_P1_176_242.json"
+    },
+    {
+      "id": "p1_train_270_329",
+      "source": "data/Game to 3_P1.mp4",
+      "split": "train",
+      "start_frame": 270,
+      "end_frame": 329,
+      "labels": "data/temporal_annotations/Game to 3_P1_270_329.json"
+    },
+    {
+      "id": "p1_train_528_575",
+      "source": "data/Game to 3_P1.mp4",
+      "split": "train",
+      "start_frame": 528,
+      "end_frame": 575,
+      "labels": "data/temporal_annotations/Game to 3_P1_528_575.json"
+    },
+    {
+      "id": "p1_train_1081_1118",
+      "source": "data/Game to 3_P1.mp4",
+      "split": "train",
+      "start_frame": 1081,
+      "end_frame": 1118,
+      "labels": "data/temporal_annotations/Game to 3_P1_1081_1118.json"
+    },
+    {
+      "id": "p2_validation",
+      "source": "data/Game to 3_P2.mp4",
+      "split": "validation",
+      "start_frame": 570,
+      "end_frame": 629,
+      "labels": "data/temporal_annotations/Game to 3_P2_570_629.json"
+    },
+    {
+      "id": "p3_held_out",
+      "source": "data/Game to 3_P3.mp4",
+      "split": "held_out",
+      "start_frame": 1260,
+      "end_frame": 1319,
+      "labels": "data/temporal_annotations/Game to 3_P3_1260_1319.json"
+    }
+  ]
+}

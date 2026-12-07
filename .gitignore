@@ -10,6 +10,9 @@ dist/
 # Local footage, annotations, and generated deliverables
 data/*
 !data/.gitkeep
+!data/temporal_annotations/
+data/temporal_annotations/*
+!data/temporal_annotations/pilot_manifest.json
 outputs/*
 !outputs/.gitkeep
 
