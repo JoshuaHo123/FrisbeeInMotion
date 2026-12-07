@@ -11,6 +11,153 @@ from .annotation import source_metadata
 
 
 SETTINGS = {'classes': [29], 'imgsz': 2560, 'conf': 0.25, 'rect': True}
+PREDICTION_VERSION = 1
+COORDINATE_SPACE = 'original_frame_pixels'
+
+
+def source_coordinates(source, metadata):
+    sidecar_path = source.with_suffix('.json')
+    if not sidecar_path.is_file():
+        return (metadata['width'], metadata['height']), (0, 0)
+
+    sidecar = json.loads(sidecar_path.read_text())
+    if not isinstance(sidecar, dict):
+        raise ValueError('Mask sidecar must contain a JSON object')
+    if 'crop_xyxy' not in sidecar:
+        if any(key in sidecar for key in ('field_config', 'output_size', 'method')):
+            raise ValueError('Mask sidecar is missing crop coordinates')
+        return (metadata['width'], metadata['height']), (0, 0)
+    crop = sidecar.get('crop_xyxy')
+    field_config = sidecar.get('field_config')
+    source_size = field_config.get('source_size') if isinstance(field_config, dict) else None
+    output_size = sidecar.get('output_size')
+    if (
+        not isinstance(crop, list) or len(crop) != 4
+        or not isinstance(source_size, list) or len(source_size) != 2
+        or not isinstance(output_size, list) or len(output_size) != 2
+        or sidecar.get('frames') != metadata['frame_count']
+        or not isinstance(sidecar.get('fps'), (int, float))
+        or not math.isclose(sidecar['fps'], metadata['fps'], abs_tol=0.01)
+        or output_size != [metadata['width'], metadata['height']]
+    ):
+        raise ValueError('Mask sidecar does not match the input clip')
+
+    x0, y0, x1, y1 = crop
+    width, height = source_size
+    if (
+        any(type(value) is not int for value in (*crop, *source_size))
+        or not (0 <= x0 < x1 <= width and 0 <= y0 < y1 <= height)
+        or (x1 - x0, y1 - y0) != (metadata['width'], metadata['height'])
+    ):
+        raise ValueError('Mask sidecar has invalid crop coordinates')
+    return (width, height), (x0, y0)
+
+
+def infer_disc_frames(capture, source, metadata, weights, device, frame_indices=None):
+    from ultralytics import YOLO
+
+    weights = Path(weights)
+    if not weights.is_file():
+        raise FileNotFoundError(f'Weights not found: {weights}')
+    original_size, (x0, y0) = source_coordinates(source, metadata)
+    model = YOLO(str(weights))
+    selected = None if frame_indices is None else set(frame_indices)
+    frames = []
+    final_frame = metadata['frame_count'] if selected is None else max(selected, default=-1) + 1
+    for frame in range(final_frame):
+        if selected is None:
+            ok, image = capture.read()
+        else:
+            ok = capture.grab()
+            image = None
+            if ok and frame in selected:
+                ok, image = capture.retrieve()
+        if not ok:
+            raise RuntimeError(f'Cannot read source frame {frame}')
+        if image is None:
+            continue
+        result = model.predict(image, device=device, verbose=False, **SETTINGS)[0]
+        detections = []
+        for left, top, right, bottom, confidence, _class in result.boxes.data.cpu().tolist():
+            detections.append({
+                'xyxy': [left + x0, top + y0, right + x0, bottom + y0],
+                'center': [(left + right) / 2 + x0, (top + bottom) / 2 + y0],
+                'confidence': confidence,
+            })
+        frames.append({'frame': frame, 'detections': detections})
+        if len(frames) % 25 == 0:
+            print(f'Processed {len(frames)} frames', flush=True)
+
+    return {
+        'version': PREDICTION_VERSION,
+        'source': str(source.resolve()),
+        'source_metadata': metadata,
+        'coordinate_space': COORDINATE_SPACE,
+        'original_size': list(original_size),
+        'crop_offset': [x0, y0],
+        'weights': str(weights),
+        'device': device,
+        'settings': SETTINGS,
+        'frames': frames,
+    }
+
+
+def save_disc_predictions(source, output, weights='yolo11s.pt', device='cpu'):
+    source, output = Path(source), Path(output)
+    if output.suffix.lower() != '.json':
+        raise ValueError('Disc predictions output must be a JSON file')
+    if output.exists():
+        raise FileExistsError(f'Output already exists: {output}')
+    capture = cv2.VideoCapture(str(source))
+    try:
+        if not capture.isOpened():
+            raise ValueError(f'Cannot open video: {source}')
+        metadata = source_metadata(source, capture)
+        report = infer_disc_frames(capture, source, metadata, weights, device)
+    finally:
+        capture.release()
+
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with output.open('x') as file:
+        json.dump(report, file, indent=2, allow_nan=False)
+        file.write('\n')
+    print(f'Saved predictions for {len(report["frames"])} frames to {output}')
+
+
+def load_disc_predictions(path, source, metadata):
+    predictions = json.loads(Path(path).read_text())
+    if (
+        not isinstance(predictions, dict)
+        or predictions.get('version') != PREDICTION_VERSION
+        or predictions.get('source') != str(source.resolve())
+        or predictions.get('source_metadata') != metadata
+        or predictions.get('coordinate_space') != COORDINATE_SPACE
+    ):
+        raise ValueError('Prediction file does not match the input clip or coordinate schema')
+    frames = predictions.get('frames')
+    if not isinstance(frames, list) or len(frames) != metadata['frame_count']:
+        raise ValueError('Prediction file must contain every source frame')
+    for index, record in enumerate(frames):
+        if (
+            not isinstance(record, dict)
+            or record.get('frame') != index
+            or not isinstance(record.get('detections'), list)
+        ):
+            raise ValueError(f'Invalid prediction record for frame {index}')
+        for detection in record['detections']:
+            if not isinstance(detection, dict):
+                raise ValueError(f'Invalid detection on frame {index}')
+            box, center, confidence = (
+                detection.get('xyxy'), detection.get('center'), detection.get('confidence')
+            )
+            if (
+                not isinstance(box, list) or len(box) != 4
+                or not isinstance(center, list) or len(center) != 2
+                or any(not isinstance(value, (int, float)) or not math.isfinite(value)
+                       for value in (*box, *center, confidence))
+            ):
+                raise ValueError(f'Invalid detection on frame {index}')
+    return predictions
 
 
 def load_disc_samples(annotations, metadata, source):
@@ -80,58 +227,51 @@ def score_predictions(records, diagonal):
     }
 
 
-def evaluate_disc(source, annotations, output, weights, device):
-    from ultralytics import YOLO
-
+def evaluate_disc(source, annotations, output, weights, device, predictions=None):
     source, output, weights = Path(source), Path(output), Path(weights)
     if output.suffix.lower() != '.json':
         raise ValueError('Disc evaluation output must be a JSON file')
     if output.exists():
         raise FileExistsError(f'Output already exists: {output}')
-    if not weights.is_file():
-        raise FileNotFoundError(f'Weights not found: {weights}')
 
     capture = cv2.VideoCapture(str(source))
     try:
         if not capture.isOpened():
             raise ValueError(f'Cannot open video: {source}')
         metadata = source_metadata(source, capture)
-        original, (x0, y0), labels = load_disc_samples(annotations, metadata, source)
-        model = YOLO(str(weights))
-        records = []
-        for frame in range(max(labels) + 1):
-            if not capture.grab():
-                raise RuntimeError(f'Cannot read source frame {frame}')
-            if frame not in labels:
-                continue
-            ok, image = capture.retrieve()
-            if not ok:
-                raise RuntimeError(f'Cannot decode source frame {frame}')
-            result = model.predict(image, device=device, verbose=False, **SETTINGS)[0]
-            detections = []
-            for left, top, right, bottom, confidence, _class in result.boxes.data.cpu().tolist():
-                detections.append({
-                    'xyxy': [left + x0, top + y0, right + x0, bottom + y0],
-                    'center': [(left + right) / 2 + x0, (top + bottom) / 2 + y0],
-                    'confidence': confidence,
-                })
-            records.append({'frame': frame, 'label': labels[frame], 'detections': detections})
-            if len(records) % 25 == 0:
-                print(f'Scored {len(records)}/{len(labels)} labeled frames', flush=True)
+        original, _, labels = load_disc_samples(annotations, metadata, source)
+        if predictions is None:
+            inference = infer_disc_frames(
+                capture, source, metadata, weights, device, frame_indices=labels
+            )
+        else:
+            prediction_metadata = load_disc_predictions(predictions, source, metadata)
     finally:
         capture.release()
 
+    if predictions is None:
+        prediction_frames = inference['frames']
+        prediction_metadata = inference
+    else:
+        prediction_frames = prediction_metadata['frames']
+    by_frame = {record['frame']: record['detections'] for record in prediction_frames}
+    records = [
+        {'frame': frame, 'label': label, 'detections': by_frame[frame]}
+        for frame, label in labels.items()
+    ]
     metrics = score_predictions(records, math.hypot(original['width'], original['height']))
     report = {
         'source': str(source),
         'annotations': str(annotations),
-        'weights': str(weights),
-        'device': device,
-        'settings': SETTINGS,
+        'weights': prediction_metadata['weights'],
+        'device': prediction_metadata['device'],
+        'settings': prediction_metadata['settings'],
         'unlabeled_frames_skipped': metadata['frame_count'] - len(labels),
         'metrics': metrics,
         'frames': records,
     }
+    if predictions is not None:
+        report['prediction_file'] = str(predictions)
     output.parent.mkdir(parents=True, exist_ok=True)
     with output.open('x') as file:
         json.dump(report, file, indent=2, allow_nan=False)
