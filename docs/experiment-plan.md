@@ -2,8 +2,9 @@
 
 ## Research question
 
-Does a lightweight temporal tracker improve disc localization over
-frame-by-frame detection in drone footage?
+Do temporal disc-localization methods improve on frame-by-frame YOLO detection
+in drone footage, and does combining YOLO evidence with TrackNet help with
+small, fast, and intermittently occluded discs?
 
 ## Current development baseline
 
@@ -36,11 +37,19 @@ comparison with temporal tracking remain open.
 ## Planned minimum experiment
 
 - Keep the current clip for development and select two short held-out clips.
-- Annotate disc centers at 10 frames per second, recording visibility explicitly.
-- Compare pretrained YOLO11s frisbee detections against the same detections with
-  a constant-velocity Kalman tracker.
-- Initialize automatically and predict through at most three missing frames.
-- Freeze confidence and association settings before held-out evaluation.
+- Keep the existing 10 FPS labels for consistent evaluation, and annotate
+  selected short passages at consecutive source frames for temporal-model
+  training. Distinguish confidently absent discs from occluded/uncertain frames.
+- Preserve pretrained YOLO11s as the frame-by-frame baseline. Train a
+  TrackNet-style temporal model on short frame sequences with disc-center
+  heatmap targets, following the approach cited in the proposal.
+- Compare YOLO-only, TrackNet-only, and a hybrid that uses YOLO candidates while
+  retaining a search path for frames YOLO misses. Keep a constant-velocity
+  Kalman tracker as a lightweight temporal reference, with at most three
+  explicitly marked motion-only predictions.
+- Reset model/tracker state at camera cuts. Freeze model, confidence, and
+  association settings before held-out evaluation; split training and
+  validation by source clip or recording session.
 - Export predictions, metrics, and a side-by-side overlay from the same saved run.
 
 ## Evaluation
@@ -50,24 +59,37 @@ comparison with temporal tracking remain open.
 - Coverage: fraction of visible frames with a prediction.
 - Median normalized center error on visible frames with predictions, reported
   alongside coverage.
-- Qualitative failures: blur, occlusion, camera movement, false detections,
-  and drift. Do not score unknown centers during full occlusion.
+- False predictions on frames confidently labeled as not visible. Exclude
+  occluded/uncertain frames from negative scoring when the disc center cannot be
+  established.
+- Compare all methods on the same held-out frames; report inference cost and
+  qualitative failures including blur, clutter, orientation changes, camera
+  movement, occlusion, and drift.
 
 ## Implementation order
 
-1. Annotate sampled frames with center points and visibility labels.
-2. Save baseline detections and freeze settings before held-out evaluation.
-3. Add a disc-specific center-motion tracker with short, explicitly marked
-   predictions through missed detections; reset at camera cuts.
-4. Evaluate against labels and export overlays from the same saved predictions.
-5. Write the report using measured results and documented limitations.
+1. Annotate the existing sampled evaluation frames and denser consecutive
+   training passages; separate held-out footage by source recording.
+2. Save YOLO baseline detections and freeze its settings.
+3. Train and validate a TrackNet-style temporal heatmap model; then test a
+   hybrid with YOLO candidates and a fallback search for missed detections.
+4. Run the lightweight Kalman comparator with explicitly limited predictions
+   and reset all temporal state at camera cuts.
+5. Evaluate every method against identical held-out labels and export
+   comparable overlays from saved predictions.
+6. If data supports it, investigate a physics-informed layer for confidently
+   airborne disc flight. Do not apply a flight prior through possession or
+   occlusion.
+7. Write the report using measured comparisons and documented limitations.
 
 ## Boundaries and open inputs
 
-Quantitative evaluation and disc-specific temporal tracking are not implemented
-yet. The planned tracker is a motion prior,
-not a physical model of disc flight. Player tracking, field mapping, statistics,
-and physics-informed neural networks are stretch goals.
+Quantitative evaluation, TrackNet training, and disc-specific temporal tracking
+are not implemented yet. TrackNet should be evaluated as an adaptation to
+Ultimate footage, especially under clutter and occlusion, rather than assumed to
+transfer unchanged. A physics-informed flight layer remains a follow-up to the
+measured YOLO and TrackNet results. Player tracking, field mapping, and
+statistics are outside this minimum disc experiment.
 
 Held-out footage selection, the course rubric, deadlines, and final experiment settings
 still need to be confirmed. Keep original videos local. For a larger final
