@@ -52,6 +52,41 @@ def main() -> None:
     baseline.add_argument("--weights", default="yolo11s.pt", help="Local weights (default: yolo11s.pt)")
     baseline.add_argument("--device", default="cpu", help="Inference device (default: cpu)")
     baseline.add_argument("--predictions", help="Reuse a JSON file from predict-disc instead of rerunning inference")
+    train_tn = commands.add_parser("train-tracknet", help="Train SmallTrackNet on temporal disc annotations")
+    train_tn.add_argument("--manifest", required=True, help="Temporal pilot manifest JSON")
+    train_tn.add_argument("--output", required=True, help="New .pt checkpoint path")
+    train_tn.add_argument("--epochs", type=int, default=25, help="Training epochs (default: 25)")
+    train_tn.add_argument("--batch-size", type=int, default=8, help="Batch size (default: 8)")
+    train_tn.add_argument("--lr", type=float, default=1e-3, help="Learning rate (default: 1e-3)")
+    train_tn.add_argument("--sequence-length", type=int, default=3, help="Odd frame window length (default: 3)")
+    train_tn.add_argument("--width", type=int, default=0, help="Model input width (default: 0 for native)")
+    train_tn.add_argument("--height", type=int, default=0, help="Model input height (default: 0 for native)")
+    train_tn.add_argument("--crop-width", type=int, default=512, help="Training crop width (default: 512, 0 for full frame)")
+    train_tn.add_argument("--crop-height", type=int, default=512, help="Training crop height (default: 512, 0 for full frame)")
+    train_tn.add_argument("--heatmap-scale", type=int, default=2, help="Heatmap stride: 1, 2, 4, or 8 (default: 2)")
+    train_tn.add_argument("--sigma", type=float, default=2.0, help="Target Gaussian sigma (default: 2.0)")
+    train_tn.add_argument("--base-channels", type=int, default=16, help="Base conv channels (default: 16)")
+    train_tn.add_argument("--dropout", type=float, default=0.1, help="Bottleneck 2D dropout (default: 0.1)")
+    train_tn.add_argument("--conf-threshold", type=float, default=0.25, help="Validation peak threshold (default: 0.25)")
+    train_tn.add_argument("--device", default="auto", help="Training device: auto, cpu, mps, or cuda (default: auto)")
+    train_tn.add_argument("--no-cache", action="store_true", help="Decode video frames every epoch instead of caching")
+    pred_tn = commands.add_parser("predict-tracknet", help="Run TrackNet inference and save per-frame predictions")
+    pred_tn.add_argument("--source", required=True, help="Clip to run inference on")
+    pred_tn.add_argument("--checkpoint", required=True, help="Trained TrackNet .pt checkpoint")
+    pred_tn.add_argument("--output", required=True, help="New JSON prediction file")
+    pred_tn.add_argument("--scene-cut", type=int, action="append", default=[],
+                         help="First frame of a new shot (repeatable)")
+    pred_tn.add_argument("--conf-threshold", type=float, default=0.25, help="Peak confidence threshold (default: 0.25)")
+    pred_tn.add_argument("--max-detections", type=int, default=5, help="Max candidates per frame (default: 5)")
+    pred_tn.add_argument("--device", default="auto", help="Inference device: auto, cpu, mps, or cuda (default: auto)")
+    render = commands.add_parser("render-predictions", help="Render saved disc predictions onto a video")
+    render.add_argument("--source", required=True, help="Source clip matching the predictions JSON")
+    render.add_argument("--predictions", required=True, help="JSON file from predict-disc or predict-tracknet")
+    render.add_argument("--output", required=True, help="New MP4 overlay file")
+    render.add_argument("--annotations", help="Optional disc annotations JSON to draw ground truth")
+    render.add_argument("--start", type=int, default=0, help="First zero-based clip frame (default: 0)")
+    render.add_argument("--end", type=int, help="Last zero-based clip frame, inclusive (default: end of clip)")
+    render.add_argument("--top-only", action="store_true", help="Draw only the highest-confidence detection per frame")
     args = parser.parse_args()
     if args.command == "mask-field":
         from .field import mask_field
@@ -104,6 +139,65 @@ def main() -> None:
             evaluate_disc(
                 args.source, args.annotations, args.output, args.weights, args.device,
                 args.predictions,
+            )
+        except (ValueError, OSError, RuntimeError) as exc:
+            parser.exit(1, f"Error: {exc}\n")
+    elif args.command == "train-tracknet":
+        from .tracknet import train_tracknet
+
+        try:
+            if (args.width == 0) != (args.height == 0):
+                raise ValueError("Pass both --width and --height as 0 for native size, or both positive")
+            if (args.crop_width == 0) != (args.crop_height == 0):
+                raise ValueError("Pass both --crop-width and --crop-height as 0 for full frame, or both positive")
+            input_size = None if args.width == 0 else (args.width, args.height)
+            crop_size = None if args.crop_width == 0 else (args.crop_width, args.crop_height)
+            train_tracknet(
+                args.manifest,
+                args.output,
+                epochs=args.epochs,
+                batch_size=args.batch_size,
+                lr=args.lr,
+                sequence_length=args.sequence_length,
+                input_size=input_size,
+                crop_size=crop_size,
+                heatmap_scale=args.heatmap_scale,
+                sigma=args.sigma,
+                base_channels=args.base_channels,
+                dropout=args.dropout,
+                conf_threshold=args.conf_threshold,
+                device=args.device,
+                cache_frames=not args.no_cache,
+            )
+        except (ValueError, OSError, RuntimeError) as exc:
+            parser.exit(1, f"Error: {exc}\n")
+    elif args.command == "predict-tracknet":
+        from .tracknet import save_tracknet_predictions
+
+        try:
+            save_tracknet_predictions(
+                args.source,
+                args.checkpoint,
+                args.output,
+                scene_cuts=args.scene_cut,
+                conf_threshold=args.conf_threshold,
+                max_detections=args.max_detections,
+                device=args.device,
+            )
+        except (ValueError, OSError, RuntimeError) as exc:
+            parser.exit(1, f"Error: {exc}\n")
+    elif args.command == "render-predictions":
+        from .overlay import render_predictions
+
+        try:
+            render_predictions(
+                args.source,
+                args.predictions,
+                args.output,
+                annotations=args.annotations,
+                start_frame=args.start,
+                end_frame=args.end,
+                top_only=args.top_only,
             )
         except (ValueError, OSError, RuntimeError) as exc:
             parser.exit(1, f"Error: {exc}\n")

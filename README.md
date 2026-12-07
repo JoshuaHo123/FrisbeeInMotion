@@ -12,14 +12,15 @@ and quantitative evaluation are still in progress. See the
 Install [uv](https://docs.astral.sh/uv/), then run from the repository root:
 
 ```sh
-uv sync --locked --extra vision --extra dev
+uv sync --locked --extra vision --extra training --extra dev
 source .venv/bin/activate
 ```
 
 The project pins Python 3.12. `uv` creates `.venv` and installs the locked
-dependencies, including OpenCV, Ultralytics, `lap` for optional tracking, and
-pytest. Commit `uv.lock` with dependency changes. Use `uv` to install packages;
-the environment does not require `pip`.
+dependencies, including OpenCV, Ultralytics, PyTorch (for TrackNet training and
+inference), `lap` for optional tracking, and pytest. Commit `uv.lock` with
+dependency changes. Use `uv` to install packages; the environment does not
+require `pip`.
 
 ## Run disc detection
 
@@ -161,6 +162,38 @@ The scorer uses the highest-confidence box on each frame and counts it as a
 successful localization if its center is within 1% of the original image
 diagonal. The report includes coverage, median center error among detections,
 and every candidate box. 'Not visible' frames are reported separately.
+
+## Train and run TrackNet
+
+Train `SmallTrackNet` on consecutive-frame temporal annotations (`--extra training` required):
+
+```sh
+OPENCV_VIDEOIO_PRIORITY_FFMPEG=0 frisbee train-tracknet \
+  --manifest data/temporal_annotations/pilot_manifest.json \
+  --output outputs/tracknet_pilot.pt \
+  --epochs 25 \
+  --device auto
+```
+
+Export per-frame TrackNet predictions (resetting windows across clip edges and any `--scene-cut` frames), then score against labels with `evaluate-disc --predictions`:
+
+```sh
+OPENCV_VIDEOIO_PRIORITY_FFMPEG=0 frisbee predict-tracknet \
+  --source "data/Game to 3_P2.mp4" \
+  --checkpoint outputs/tracknet_pilot.pt \
+  --output outputs/game_to_3_P2_tracknet.json \
+  --device auto
+```
+
+Render any saved prediction JSON (`predict-disc` or `predict-tracknet`) onto an MP4 overlay without rerunning inference:
+
+```sh
+OPENCV_VIDEOIO_PRIORITY_FFMPEG=0 frisbee render-predictions \
+  --source "data/Game to 3_P2.mp4" \
+  --predictions outputs/game_to_3_P2_tracknet.json \
+  --annotations "data/temporal_annotations/Game to 3_P2_570_629.json" \
+  --output outputs/game_to_3_P2_tracknet_overlay.mp4
+```
 
 ## Development
 
