@@ -13,6 +13,11 @@ from .annotation import source_metadata
 SETTINGS = {'classes': [29], 'imgsz': 2560, 'conf': 0.25, 'rect': True}
 PREDICTION_VERSION = 1
 COORDINATE_SPACE = 'original_frame_pixels'
+PREDICTION_STATUSES = {'observed', 'motion_predicted', 'unavailable'}
+
+
+def _is_finite_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
 def source_coordinates(source, metadata):
@@ -90,6 +95,7 @@ def infer_disc_frames(capture, source, metadata, weights, device, frame_indices=
 
     return {
         'version': PREDICTION_VERSION,
+        'model': 'yolo',
         'source': str(source.resolve()),
         'source_metadata': metadata,
         'coordinate_space': COORDINATE_SPACE,
@@ -144,17 +150,29 @@ def load_disc_predictions(path, source, metadata):
             or not isinstance(record.get('detections'), list)
         ):
             raise ValueError(f'Invalid prediction record for frame {index}')
+        status = record.get('status')
+        if status is not None and (
+            not isinstance(status, str)
+            or status not in PREDICTION_STATUSES
+            or (status == 'unavailable' and record['detections'])
+        ):
+            raise ValueError(f'Invalid prediction status for frame {index}')
         for detection in record['detections']:
             if not isinstance(detection, dict):
                 raise ValueError(f'Invalid detection on frame {index}')
             box, center, confidence = (
                 detection.get('xyxy'), detection.get('center'), detection.get('confidence')
             )
+            box_valid = box is None or (
+                isinstance(box, list) and len(box) == 4 and all(_is_finite_number(v) for v in box)
+            )
+            source_name = detection.get('source')
+            source_valid = source_name is None or (isinstance(source_name, str) and bool(source_name))
             if (
-                not isinstance(box, list) or len(box) != 4
+                not box_valid
+                or not source_valid
                 or not isinstance(center, list) or len(center) != 2
-                or any(not isinstance(value, (int, float)) or not math.isfinite(value)
-                       for value in (*box, *center, confidence))
+                or not all(_is_finite_number(value) for value in (*center, confidence))
             ):
                 raise ValueError(f'Invalid detection on frame {index}')
     return predictions
@@ -184,12 +202,24 @@ def load_disc_samples(annotations, metadata, source):
             raise ValueError('Mask sidecar and annotations do not match the input clip')
         offset = (x0, y0)
 
+    is_temporal = labels.get('task') == 'temporal_disc'
     samples = {}
     for index, label in labels['disc'].items():
         frame = int(index)
-        visible, center = label['visible'], label['center']
-        if not 0 <= frame < metadata['frame_count'] or type(visible) is not bool:
+        if not 0 <= frame < metadata['frame_count']:
             raise ValueError(f'Invalid annotation for frame {index}')
+        if is_temporal:
+            state = label.get('state')
+            center = label.get('center')
+            if state == 'uncertain':
+                continue
+            if state not in ('visible', 'absent'):
+                raise ValueError(f'Invalid annotation for frame {index}')
+            visible = state == 'visible'
+        else:
+            visible, center = label['visible'], label['center']
+            if type(visible) is not bool:
+                raise ValueError(f'Invalid annotation for frame {index}')
         if visible:
             if not isinstance(center, list) or len(center) != 2 or not (
                 0 <= center[0] < original['width'] and 0 <= center[1] < original['height']
@@ -197,7 +227,7 @@ def load_disc_samples(annotations, metadata, source):
                 raise ValueError(f'Invalid disc center for frame {index}')
         elif center is not None:
             raise ValueError(f'Invisible disc has a center on frame {index}')
-        samples[frame] = label
+        samples[frame] = {'visible': visible, 'center': center}
     if not any(label['visible'] for label in samples.values()):
         raise ValueError('Add at least one visible disc label before scoring')
     return original, offset, samples
@@ -263,9 +293,10 @@ def evaluate_disc(source, annotations, output, weights, device, predictions=None
     report = {
         'source': str(source),
         'annotations': str(annotations),
-        'weights': prediction_metadata['weights'],
-        'device': prediction_metadata['device'],
-        'settings': prediction_metadata['settings'],
+        'model': prediction_metadata.get('model', 'yolo'),
+        'weights': prediction_metadata.get('weights') or prediction_metadata.get('checkpoint'),
+        'device': prediction_metadata.get('device'),
+        'settings': prediction_metadata.get('settings'),
         'unlabeled_frames_skipped': metadata['frame_count'] - len(labels),
         'metrics': metrics,
         'frames': records,

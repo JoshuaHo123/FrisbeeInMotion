@@ -168,3 +168,60 @@ def test_masked_predictions_map_boxes_to_original_frame_coordinates(tmp_path, mo
         'source_start_frame': 100,
     }))
     assert source_coordinates(source, metadata) == ((4, 3), (0, 0))
+
+
+def test_evaluate_disc_accepts_point_predictions_and_temporal_annotations(tmp_path, monkeypatch):
+    monkeypatch.setattr(cv2, 'VideoCapture', lambda _source: FakeCapture())
+    source = tmp_path / 'clip.mp4'
+    source.touch()
+    metadata = {
+        'file': source.name,
+        'width': 4,
+        'height': 3,
+        'frame_count': 3,
+        'fps': 30.0,
+    }
+    annotations = tmp_path / 'temporal.json'
+    annotations.write_text(json.dumps({
+        'version': 1,
+        'task': 'temporal_disc',
+        'source_path': str(source.resolve()),
+        'source': metadata,
+        'frame_range': {'start': 0, 'end': 2},
+        'disc': {
+            '0': {'state': 'uncertain', 'center': None},
+            '1': {'state': 'visible', 'center': [2, 1]},
+            '2': {'state': 'absent', 'center': None},
+        },
+        'scene_cuts': [],
+        'cursor': {'frame': 2, 'mode': 'disc'},
+    }))
+    predictions = tmp_path / 'tracknet_preds.json'
+    predictions.write_text(json.dumps({
+        'version': 1,
+        'model': 'tracknet',
+        'source': str(source.resolve()),
+        'source_metadata': metadata,
+        'coordinate_space': 'original_frame_pixels',
+        'checkpoint': 'model.pt',
+        'device': 'cpu',
+        'settings': {'sequence_length': 3},
+        'frames': [
+            {'frame': 0, 'status': 'unavailable', 'detections': []},
+            {'frame': 1, 'status': 'observed', 'detections': [
+                {'xyxy': None, 'center': [2.0, 1.0], 'confidence': 0.9, 'source': 'tracknet'},
+            ]},
+            {'frame': 2, 'status': 'unavailable', 'detections': []},
+        ],
+    }))
+
+    report_file = tmp_path / 'eval.json'
+    evaluate_disc(source, annotations, report_file, 'unused.pt', 'cpu', predictions)
+    report = json.loads(report_file.read_text())
+    assert report['model'] == 'tracknet'
+    assert report['weights'] == 'model.pt'
+    assert report['metrics']['labeled_frames'] == 2
+    assert report['metrics']['visible_frames'] == 1
+    assert report['metrics']['not_visible_frames'] == 1
+    assert report['metrics']['localization_success'] == 1.0
+    assert report['metrics']['not_visible_frames_with_prediction'] == 0
