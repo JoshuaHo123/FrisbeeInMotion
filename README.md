@@ -195,6 +195,110 @@ OPENCV_VIDEOIO_PRIORITY_FFMPEG=0 frisbee render-predictions \
   --output outputs/game_to_3_P2_tracknet_overlay.mp4
 ```
 
+
+## Track players in one camera shot
+
+```sh
+frisbee track-players \
+  --source data/clips/game_to_3_55_80_field.mp4 \
+  --start 118 --end 748 \
+  --output outputs/game_to_3_player_tracks.mp4
+```
+
+This uses the local `yolo11s.pt` weights, COCO's person class, and the default
+ByteTrack configuration. Pass `--tracker` with a tracker YAML to compare
+another configuration on the same shot. For the tuned player preset, add
+`--tracker configs/bytetrack_players.yaml` and use a new output name.
+It keeps lost tracks available for longer, associates detections without
+weighting the match by detector confidence, and requires a higher confidence
+to start a new track. Some IDs can still change during overlaps.
+
+`--device` defaults to `cpu`. Run one continuous shot per invocation. Frames
+are zero-based and the end frame is inclusive. The command rejects ranges
+that cross a cut listed in the input metadata.
+
+The MP4 shows track IDs. A JSON file with the same stem records the model
+settings and one entry per source frame, including frames with no confirmed
+tracks. Each track has an ID, an `[x1, y1, x2, y2]` box in original clip pixels,
+and its detection confidence. When using a masked clip, keep the mask's JSON
+sidecar beside it so crop offsets and known cuts are available. Track IDs
+are local to each run.
+
+### Keep a fixed roster for one point
+
+```sh
+frisbee stabilize-players \
+  --tracks outputs/game_to_3_player_tracks_tuned.json \
+  --recovery-tracks outputs/game_to_3_player_recovery_tracks.json \
+  --roster-size 14 \
+  --output outputs/game_to_3_14_player_tracking.mp4
+```
+
+Use a tracking run whose first frame has one clean box for each player.
+The command assigns those players roster IDs 1–14 and uses the original
+clip for appearance and the overlay. It associates later boxes by motion,
+shirt-region color, and continuity with the raw track. Generate the optional
+recovery report by running `track-players` on the unmasked clip over the same
+frame range. Recovery boxes can restore players clipped or hidden by the
+mask. During overlaps, the matcher keeps each player's last clear jersey
+appearance and gives less weight to the raw ByteTrack ID. Visible detections
+can get a light outline while their roster ID is uncertain. The JSON records
+those boxes in `unassigned`. Assigned boxes keep the raw ByteTrack ID and its source as well
+as the roster ID. The roster is scoped to one continuous point and assumes
+the same players remain on the field.
+
+### Project player movement onto the field
+
+```sh
+frisbee project-player-movement \
+  --tracks outputs/game_to_3_field_motion_player_tracking.json \
+  --annotations outputs/game_to_3_video_anchors.json \
+  --anchor 230 --anchor 378 --anchor 515 --anchor 605 --anchor 685 --anchor 718 --anchor 745 \
+  --scene-cut 118 \
+  --output outputs/game_to_3_player_movement.mp4
+```
+
+The command projects the bottom center of each numbered box into the field
+coordinate system for that frame. The video shows the most recent second of
+each path. Trails break at cuts, missing positions, and abrupt jumps.
+The matching JSON includes per-frame positions in field units and short-window
+velocity estimates when enough consecutive positions are available. The origin
+is the intersection of end A and side A. The x-axis spans the width, and the
+y-axis runs down the length. The field dimensions are assumed unless supplied.
+Player identities come from the input track report.
+
+### Use field movement to assign roster IDs
+
+Add the field calibration to the roster command to use projected foot positions
+before assigning IDs. During close overlaps, the matcher compares candidates
+with each player's recent clear movement on the field. It uses image-space
+matching when the field projection or a recent trajectory is unavailable.
+
+```sh
+frisbee stabilize-players \
+  --tracks outputs/game_to_3_player_tracks_tuned.json \
+  --recovery-tracks outputs/game_to_3_player_recovery_tracks.json \
+  --field-annotations outputs/game_to_3_video_anchors.json \
+  --anchor 230 --anchor 378 --anchor 515 --anchor 605 --anchor 685 --anchor 718 --anchor 745 \
+  --scene-cut 118 --roster-size 14 \
+  --output outputs/game_to_3_field_motion_player_tracking.mp4
+```
+
+### Generate team movement heatmaps
+
+```sh
+frisbee team-heatmap \
+  --movement outputs/game_to_3_player_movement.json \
+  --teams configs/game_to_3_teams.json \
+  --output outputs/game_to_3_team_heatmaps.png
+```
+
+Each on-field position contributes one frame of player-time to its team's
+field cell. The two panels share a color scale and each team's cells add up
+to 100% of its tracked player-time. This is occupancy during the selected
+shot. It depends on the estimated field geometry and roster IDs.
+
+
 ## Development
 
 ```sh
